@@ -1,0 +1,120 @@
+# Builds a Quodia release on GitHub's own Macs, from the code in vik000/mdq_reader.
+#
+# Actions > Release > Run workflow, with a version. It leaves a DRAFT on this repository's Releases page: nobody can download it,
+# and no installed app sees it, until somebody presses Publish. How to release: docs/RELEASING.md in vik000/mdq_reader, where
+# the original of this file is (desktop/releases/release.yml). Change it there, then copy it here.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, three numbers (for example 0.1.0)"
+        required: true
+      notes:
+        description: "What is new, in a line or two (shown when an installed app offers the update)"
+        required: false
+      ref:
+        description: "The code to build: a branch, tag or commit of vik000/mdq_reader"
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  TAURI: "@tauri-apps/cli@2.13.1"
+  MACOSX_DEPLOYMENT_TARGET: "11.0" # tauri.conf.json: minimumSystemVersion
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  code: # one commit for both Macs, also when somebody pushes meanwhile
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.code.outputs.commit }}
+    steps:
+      - id: code
+        uses: actions/checkout@v7
+        with:
+          repository: vik000/mdq_reader
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - run: python3 scripts/release.py config "$VERSION" "$RUNNER_TEMP/build.json" # a wrong version or a missing key stops here
+
+  build:
+    needs: code
+    strategy:
+      matrix:
+        include:
+          - { arch: aarch64, mac: Apple-chip, runner: macos-15 }
+          - { arch: x86_64, mac: Intel, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      BUNDLE: desktop/src-tauri/target/release/bundle
+      ARCH: ${{ matrix.arch }}
+      MAC: ${{ matrix.mac }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: vik000/mdq_reader
+          ref: ${{ needs.code.outputs.commit }}
+          persist-credentials: false
+      - name: Tools
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rustc --version
+      - name: The app's Python part
+        run: |
+          uv sync --frozen
+          uv run --frozen python scripts/build_sidecar.py --check
+      - name: Build the app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::The secret TAURI_SIGNING_PRIVATE_KEY is missing: see docs/RELEASING.md"; exit 1; }
+          uv run --frozen python scripts/release.py config "$VERSION" "$RUNNER_TEMP/build.json"
+          (cd desktop/src-tauri && npx --yes "$TAURI" build --config "$RUNNER_TEMP/build.json")
+          uv run --frozen python scripts/release.py collect "$VERSION" "$ARCH" "$BUNDLE" dist/release
+      - name: Install it and open it
+        run: scripts/check_mac_app.sh "dist/release/Quodia-$VERSION-$MAC.dmg" "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.arch }}
+          path: dist/release/
+          if-no-files-found: error
+
+  draft:
+    needs: [code, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to make the draft release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: vik000/mdq_reader
+          ref: ${{ needs.code.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          python3 scripts/release.py manifest "$VERSION" dist --notes "$NOTES"
+          rm dist/*.sig # their content is in latest.json
+          {
+            [ -z "$NOTES" ] || printf '%s\n\n' "$NOTES"
+            printf 'Mac only. Download **Apple-chip** for an M1 or newer, **Intel** for an older Mac.\n'
+            printf 'How to install it, and what to do when macOS blocks the first start: [README](https://github.com/%s#install).\n' "$GITHUB_REPOSITORY"
+          } > notes.md
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "Quodia $VERSION (beta)" --notes-file notes.md
