@@ -36,11 +36,17 @@ jobs:
     outputs:
       commit: ${{ steps.code.outputs.commit }}
     steps:
+      - name: The key that reads the code
+        env:
+          CODE_READ_KEY: ${{ secrets.CODE_READ_KEY }}
+        run: |
+          [ -n "$CODE_READ_KEY" ] || { echo "::error::The secret CODE_READ_KEY is missing: see docs/RELEASING.md in the code's repository"; exit 1; }
       - id: code
         uses: actions/checkout@v7
         with:
           repository: vik000/mdq_reader
           ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.CODE_READ_KEY }}
           persist-credentials: false
       - run: python3 scripts/release.py config "$VERSION" "$RUNNER_TEMP/build.json" # a wrong version or a missing key stops here
 
@@ -62,6 +68,7 @@ jobs:
         with:
           repository: vik000/mdq_reader
           ref: ${{ needs.code.outputs.commit }}
+          ssh-key: ${{ secrets.CODE_READ_KEY }}
           persist-credentials: false
       - name: Tools
         run: |
@@ -99,6 +106,7 @@ jobs:
         with:
           repository: vik000/mdq_reader
           ref: ${{ needs.code.outputs.commit }}
+          ssh-key: ${{ secrets.CODE_READ_KEY }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
