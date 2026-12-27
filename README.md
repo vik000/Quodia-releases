@@ -24,8 +24,8 @@ Choose a folder to work in: every page of the project is a file in it. These two
 
 ## Updates
 
-Quodia asks GitHub once a day whether there is a newer version, and installs it only if you say yes. The request says nothing about you
-or your pages. **Quodia > Check for Updates Automatically** turns it off; **Check for Updates…** asks now.
+Quodia asks GitHub once a day whether there is a newer version, and installs it only if you say yes. It also reads the list of training
+videos there (`videos.json`). The requests say nothing about you or your pages. **Quodia > Check for Updates Automatically** turns it off; **Check for Updates…** asks now.
 
 ## Remove
 
